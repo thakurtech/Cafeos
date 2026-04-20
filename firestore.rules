@@ -1,0 +1,160 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitives
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/config/main) 
+        && get(/databases/$(database)/documents/config/main).data.ownerId == request.auth.uid;
+    }
+
+    // 1. Config/main
+    function isValidConfig(data) {
+      return data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.tablesCount is number && data.tablesCount > 0 && data.tablesCount <= 500
+        && data.get('upiId', '') is string && data.get('upiId', '').size() <= 100
+        && data.get('address', '') is string && data.get('address', '').size() <= 500
+        && data.get('createdAt', '') is string
+        && data.get('updatedAt', '') is string;
+    }
+
+    match /config/main {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() 
+                    && isValidConfig(incoming()) 
+                    && incoming().ownerId == request.auth.uid
+                    && incoming().keys().hasAll(["ownerId", "name", "tablesCount", "createdAt", "updatedAt"])
+                    // limit to exactly these fields or optional keys
+                    && incoming().keys().size() >= 5 && incoming().keys().size() <= 7;
+      allow update: if isAdmin() 
+                    && isValidConfig(incoming())
+                    && incoming().ownerId == existing().ownerId // Immortal field
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tablesCount', 'upiId', 'address', 'updatedAt']);
+    }
+
+    // 2. Staff Member
+    function isValidStaff(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.role is string && data.role in ["admin", "cashier", "barista", "server"]
+        && data.pin is string && data.pin.size() >= 4 && data.pin.size() <= 10
+        && data.get('phone', '') is string && data.get('phone', '').size() <= 20
+        && data.get('userId', '') is string && data.get('userId', '').size() <= 128
+        && data.get('isClockedIn', false) is bool
+        && data.get('createdAt', '') is string
+        && data.get('updatedAt', '') is string;
+    }
+
+    match /staff/{staffId} {
+      allow read: if isSignedIn() && isValidId(staffId);
+      allow create: if isAdmin() && isValidId(staffId) 
+                    && isValidStaff(incoming())
+                    && incoming().keys().hasAll(["name", "role", "pin", "createdAt", "updatedAt"])
+                    && incoming().keys().size() >= 5 && incoming().keys().size() <= 8;
+      // Splitting updates into Actions
+      allow update: if isValidId(staffId) && (
+        (isAdmin() && isValidStaff(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'pin', 'phone', 'userId', 'updatedAt']))
+        || 
+        (isSignedIn() && isValidStaff(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['isClockedIn', 'updatedAt']))
+      );
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // 3. Menu Items
+    function isValidMenuItem(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.price is number && data.price >= 0
+        && data.isAvailable is bool
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 50
+        && data.get('description', '') is string && data.get('description', '').size() <= 1000
+        && data.get('imageUrl', '') is string && data.get('imageUrl', '').size() <= 1000
+        && data.get('createdAt', '') is string
+        && data.get('updatedAt', '') is string;
+    }
+
+    match /menuItems/{menuItemId} {
+      allow read: if (isSignedIn() && isValidId(menuItemId)) || !isSignedIn(); // Unauth ready
+      allow list: if true; // Public list for QR menu
+      allow create: if isAdmin() && isValidId(menuItemId) 
+                    && isValidMenuItem(incoming())
+                    && incoming().keys().hasAll(["name", "price", "isAvailable", "category", "createdAt", "updatedAt"])
+                    && incoming().keys().size() >= 6 && incoming().keys().size() <= 8;
+      allow update: if isAdmin() && isValidId(menuItemId) 
+                    && isValidMenuItem(incoming())
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'isAvailable', 'category', 'description', 'imageUrl', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(menuItemId);
+    }
+
+    // 4. Inventory Items
+    function isValidInventoryItem(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.stock is number
+        && data.unit is string && data.unit.size() > 0 && data.unit.size() <= 20
+        && data.minThreshold is number && data.minThreshold >= 0
+        && data.get('costPerUnit', 0) is number && data.get('costPerUnit', 0) >= 0
+        && data.get('createdAt', '') is string
+        && data.get('updatedAt', '') is string;
+    }
+
+    match /inventory/{itemId} {
+      allow read: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(itemId) && isValidInventoryItem(incoming())
+                    && incoming().keys().hasAll(["name", "stock", "unit", "minThreshold", "createdAt", "updatedAt"])
+                    && incoming().keys().size() >= 6 && incoming().keys().size() <= 7;
+      allow update: if isSignedIn() && isValidId(itemId) && isValidInventoryItem(incoming())
+                    // either admin fixing stock/threshold, or staff reducing stock per order
+                    && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']));
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // 5. Orders (Strict Action Updates + Terminal Lock)
+    function isValidOrder(data) {
+      return data.items is list && data.items.size() > 0 && data.items.size() <= 100
+        && data.items[0] is map 
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status is string && data.status in ["pending", "accepted", "preparing", "ready", "served", "completed", "cancelled"]
+        && data.paymentStatus is string && data.paymentStatus in ["pending", "paid", "failed"]
+        && data.orderType is string && data.orderType in ["dine-in", "takeaway", "delivery"]
+        && data.get('tableNumber', 0) is number
+        && data.get('customerPhone', '') is string && data.get('customerPhone', '').size() <= 20
+        && data.get('createdAt', '') is string
+        && data.get('updatedAt', '') is string;
+    }
+
+    match /orders/{orderId} {
+      allow read: if isSignedIn() && isValidId(orderId);
+      allow list: if isSignedIn();
+      // Customer QR ordering creation
+      allow create: if isValidId(orderId) && isValidOrder(incoming()) 
+                    && incoming().status == "pending" 
+                    && incoming().paymentStatus == "pending"
+                    && incoming().keys().hasAll(["items", "totalAmount", "status", "paymentStatus", "orderType", "createdAt", "updatedAt"])
+                    && incoming().keys().size() >= 7 && incoming().keys().size() <= 9;
+      allow update: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming())
+                    && existing().status != 'completed' && existing().status != 'cancelled'
+                    && (
+                      // Update Status
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                      ||
+                      // Update Payment
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt']))
+                      ||
+                      // Add items
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['items', 'totalAmount', 'updatedAt']))
+                    );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+  }
+}

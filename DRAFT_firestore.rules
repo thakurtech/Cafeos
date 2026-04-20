@@ -1,0 +1,130 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitives
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    
+    // We assume there is only one config/main document that acts as the cafe configuration.
+    // If the owner ID matches, they are the admin.
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/config/main) 
+        && get(/databases/$(database)/documents/config/main).data.ownerId == request.auth.uid;
+    }
+
+    // Since this is a POS app primarily used by staff, anyone authenticated and listed in staff is staff.
+    // We'll trust admin for setup, and let admin manage things. Staff can manage orders.
+
+    // 1. Config Main
+    function isValidConfig(data) {
+      return data.keys().hasAll(["ownerId", "name", "tablesCount"])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.tablesCount is number && data.tablesCount > 0 && data.tablesCount <= 500
+        && (data.upiId == null || (data.upiId is string && data.upiId.size() <= 100))
+        && (data.address == null || (data.address is string && data.address.size() <= 500));
+    }
+
+    match /config/main {
+      // Anyone signed in can read the cafe config (to show cafe name on POS)
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() 
+                    && isValidConfig(incoming()) 
+                    && incoming().ownerId == request.auth.uid;
+      allow update: if isAdmin() 
+                    && isValidConfig(incoming())
+                    && incoming().ownerId == existing().ownerId; // owner cannot change
+    }
+
+    // 2. Staff Member
+    function isValidStaff(data) {
+      return data.keys().hasAll(["name", "role", "pin"])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.role is string && data.role in ["admin", "cashier", "barista", "server"]
+        && data.pin is string && data.pin.size() >= 4 && data.pin.size() <= 10
+        && (data.phone == null || (data.phone is string && data.phone.size() <= 20))
+        && (data.userId == null || (data.userId is string && data.userId.size() <= 128))
+        && (data.isClockedIn == null || data.isClockedIn is bool);
+    }
+
+    match /staff/{staffId} {
+      // Staff list is readable by any signed in user (needed for login/pin screen usually)
+      allow read: if isSignedIn() && isValidId(staffId);
+      allow create: if isAdmin() && isValidStaff(incoming());
+      allow update: if (isAdmin() && isValidStaff(incoming()))
+                    || (isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['isClockedIn'])); // Anyone can clock in/out if they have the pin (handled client side + auth)
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // 3. Menu Items
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(["name", "price", "isAvailable", "category"])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.price is number && data.price >= 0
+        && data.isAvailable is bool
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 50
+        && (data.description == null || (data.description is string && data.description.size() <= 1000))
+        && (data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 1000));
+    }
+
+    match /menuItems/{menuItemId} {
+      allow read: if isSignedIn() && isValidId(menuItemId) || !isSignedIn(); // Allow unauth read for QR Menu!
+      allow list: if true; // Public list for QR menu
+      allow create: if isAdmin() && isValidMenuItem(incoming());
+      allow update: if isAdmin() && isValidMenuItem(incoming());
+      allow delete: if isAdmin() && isValidId(menuItemId);
+    }
+
+    // 4. Inventory Items
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(["name", "stock", "unit", "minThreshold"])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.stock is number
+        && data.unit is string && data.unit.size() > 0 && data.unit.size() <= 20
+        && data.minThreshold is number && data.minThreshold >= 0
+        && (data.costPerUnit == null || (data.costPerUnit is number && data.costPerUnit >= 0));
+    }
+
+    match /inventory/{itemId} {
+      allow read: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidInventoryItem(incoming());
+      allow update: if isSignedIn() && isValidInventoryItem(incoming()); // Staff can update inventory (deduct on order)
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // 5. Orders (Public creation for QR, Staff updates for management)
+    function isValidOrder(data) {
+      return data.keys().hasAll(["items", "totalAmount", "status", "paymentStatus", "orderType"])
+        && data.items is list && data.items.size() > 0 && data.items.size() <= 100
+        && data.items[0] is map 
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status is string && data.status in ["pending", "accepted", "preparing", "ready", "served", "completed", "cancelled"]
+        && data.paymentStatus is string && data.paymentStatus in ["pending", "paid", "failed"]
+        && data.orderType is string && data.orderType in ["dine-in", "takeaway", "delivery"]
+        && (data.tableNumber == null || data.tableNumber is number)
+        && (data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 20));
+    }
+
+    match /orders/{orderId} {
+      allow read: if isSignedIn() && isValidId(orderId);
+      allow list: if isSignedIn();
+      // Unauthenticated can create orders via QR menu!
+      // To secure it, we ensure the status must be "pending" on create and payment "pending".
+      allow create: if isValidOrder(incoming()) 
+                    && incoming().status == "pending" 
+                    && incoming().paymentStatus == "pending"; 
+      allow update: if isSignedIn() && isValidOrder(incoming());
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+  }
+}

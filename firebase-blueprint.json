@@ -1,0 +1,120 @@
+{
+  "entities": {
+    "CafeConfig": {
+      "title": "CafeConfig",
+      "description": "Configuration for the cafe.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "upiId": { "type": "string" },
+        "address": { "type": "string" },
+        "tablesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "tablesCount"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "A staff member of the cafe.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "cashier", "barista", "server"] },
+        "phone": { "type": "string" },
+        "pin": { "type": "string" },
+        "isClockedIn": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "role", "pin"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "An item on the cafe's menu.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "price": { "type": "number" },
+        "category": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "isAvailable": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "price", "isAvailable", "category"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "A customer's order.",
+      "type": "object",
+      "properties": {
+        "tableNumber": { "type": "number" },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/entities/OrderItem" }
+        },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "preparing", "ready", "served", "completed", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed"] },
+        "orderType": { "type": "string", "enum": ["dine-in", "takeaway", "delivery"] },
+        "customerPhone": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["items", "totalAmount", "status", "paymentStatus", "orderType"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "type": "object",
+      "properties": {
+        "menuItemId": { "type": "string" },
+        "name": { "type": "string" },
+        "price": { "type": "number" },
+        "quantity": { "type": "number" },
+        "notes": { "type": "string" }
+      },
+      "required": ["menuItemId", "name", "price", "quantity"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Stock of ingredients and goods.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "stock": { "type": "number" },
+        "unit": { "type": "string" },
+        "minThreshold": { "type": "number" },
+        "costPerUnit": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "stock", "unit", "minThreshold"]
+    }
+  },
+  "firestore": {
+    "/config/main": {
+      "schema": "#/entities/CafeConfig",
+      "description": "Main singleton cafe configuration."
+    },
+    "/staff/{staffId}": {
+      "schema": "#/entities/StaffMember",
+      "description": "Staff list for the cafe."
+    },
+    "/menuItems/{menuItemId}": {
+      "schema": "#/entities/MenuItem",
+      "description": "The cafe menu."
+    },
+    "/orders/{orderId}": {
+      "schema": "#/entities/Order",
+      "description": "Active and past orders."
+    },
+    "/inventory/{itemId}": {
+      "schema": "#/entities/InventoryItem",
+      "description": "Current stock levels."
+    }
+  }
+}

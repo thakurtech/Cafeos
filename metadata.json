@@ -1,0 +1,6 @@
+{
+  "name": "BrewOS",
+  "description": "The Cafe Operating System — India-first, QR-native, and UPI-powered. Manage POS, inventory, staff, and AI-powered menu marketing.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}
